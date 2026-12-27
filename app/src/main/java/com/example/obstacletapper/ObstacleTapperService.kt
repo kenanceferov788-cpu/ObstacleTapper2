@@ -193,4 +193,241 @@ class ObstacleTapperService : AccessibilityService() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun beginCapture(
+        resultCode: Int,
+        data: Intent,
+        @Suppress("UNUSED_PARAMETER") roiXRatio: Float,
+        @Suppress("UNUSED_PARAMETER") roiYRatio: Float,
+        diffThreshold: Int,
+        @Suppress("UNUSED_PARAMETER") cooldownMs: Long
+    ) {
+        cleanupCapture()
+        tapCount = 0
+        lastNightState = false
+        obstacleWasPresent = false
+        clearFrames = 0
+        try {
+            startForegroundCompat()
+
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val mp = mpm.getMediaProjection(resultCode, data) ?: return
+            mediaProjection = mp
+            mp.registerCallback(projectionCallback, handler)
+
+            val captureWidth = (screenWidth / 2).coerceAtLeast(360)
+            val captureHeight = (screenHeight / 2).coerceAtLeast(640)
+
+            val boxY1Ratio = 0.658f
+            val boxY2Ratio = 0.688f
+            val pad = 4
+
+            val scanYStart = (captureHeight * boxY1Ratio).toInt() + pad
+            val scanYEnd = (captureHeight * boxY2Ratio).toInt() - pad
+            val tallY1 = (captureHeight * 0.615f).toInt()
+            val tallY2 = (captureHeight * 0.645f).toInt()
+            val lampY1 = (captureHeight * 0.56f).toInt()
+            val lampY2 = (captureHeight * 0.62f).toInt()
+            val skySampleX = (captureWidth * 0.50f).toInt()
+            val skySampleY = (captureHeight * 0.25f).toInt()
+
+            showDebugOverlay(
+                (screenWidth * 0.36f).toInt(),
+                (screenHeight * boxY1Ratio).toInt(),
+                (screenWidth * 0.47f).toInt(),
+                (screenHeight * boxY2Ratio).toInt()
+            )
+
+            imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+            virtualDisplay = mp.createVirtualDisplay(
+                "PaccoObstacleDetector",
+                captureWidth,
+                captureHeight,
+                screenDensity / 2,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface,
+                null,
+                handler
+            )
+
+            val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
+
+            Toast.makeText(this, "İzləmə başladı! Ağıllı tullanma aktivdir", Toast.LENGTH_SHORT).show()
+
+            imageReader?.setOnImageAvailableListener({ reader ->
+                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val plane = image.planes[0]
+                    val buffer = plane.buffer
+                    val pixelStride = plane.pixelStride
+                    val rowStride = plane.rowStride
+                    val limit = buffer.limit()
+
+                    val skyOffset = skySampleY * rowStride + skySampleX * pixelStride
+                    var isNightMode = false
+                    if (skyOffset >= 0 && skyOffset + 2 < limit) {
+                        val sr = buffer.get(skyOffset).toInt() and 0xFF
+                        val sg = buffer.get(skyOffset + 1).toInt() and 0xFF
+                        val sb = buffer.get(skyOffset + 2).toInt() and 0xFF
+                        Color.RGBToHSV(sr, sg, sb, hsv)
+                        isNightMode = hsv[2] < 0.42f
+                    }
+
+                    val x1Ratio = if (isNightMode) 0.45f else 0.36f
+                    val x2Ratio = if (isNightMode) 0.60f else 0.47f
+                    val scanXStart = (captureWidth * x1Ratio).toInt() + pad
+                    val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
+
+                    var obstaclePixels = 0
+
+                    for (y in scanYStart..scanYEnd step 2) {
+                        for (x in scanXStart..scanXEnd step 2) {
+                            val offset = y * rowStride + x * pixelStride
+                            if (offset < 0 || offset + 2 >= limit) continue
+
+                            val r = buffer.get(offset).toInt() and 0xFF
+                            val g = buffer.get(offset + 1).toInt() and 0xFF
+                            val b = buffer.get(offset + 2).toInt() and 0xFF
+
+                            Color.RGBToHSV(r, g, b, hsv)
+                            val hue = hsv[0]
+                            val sat = hsv[1]
+                            val valBright = hsv[2]
+
+                            val isLightNeutral = (sat < 0.35f && valBright > 0.45f)
+                            val isBgBeige = (hue in 16f..48f && sat < 0.62f && valBright > 0.60f)
+                            val isDarkBg = (valBright < 0.38f)
+
+                            if (isLightNeutral || isBgBeige || isDarkBg) continue
+
+                            if (sat >= 0.45f && valBright >= 0.38f) {
+                                obstaclePixels++
+                            }
+                        }
+                    }
+
+                    var tallPixels = 0
+                    for (y in tallY1..tallY2 step 2) {
+                        for (x in scanXStart..scanXEnd step 2) {
+                            val offset = y * rowStride + x * pixelStride
+                            if (offset < 0 || offset + 2 >= limit) continue
+                            val r = buffer.get(offset).toInt() and 0xFF
+                            val g = buffer.get(offset + 1).toInt() and 0xFF
+                            val b = buffer.get(offset + 2).toInt() and 0xFF
+                            Color.RGBToHSV(r, g, b, hsv)
+                            if (hsv[1] >= 0.45f && hsv[2] >= 0.38f && !(hsv[0] in 16f..48f && hsv[1] < 0.62f && hsv[2] > 0.60f)) {
+                                tallPixels++
+                            }
+                        }
+                    }
+
+                    var lampPixels = 0
+                    for (y in lampY1..lampY2 step 2) {
+                        for (x in scanXStart..scanXEnd step 2) {
+                            val offset = y * rowStride + x * pixelStride
+                            if (offset < 0 || offset + 2 >= limit) continue
+                            val r = buffer.get(offset).toInt() and 0xFF
+                            val g = buffer.get(offset + 1).toInt() and 0xFF
+                            val b = buffer.get(offset + 2).toInt() and 0xFF
+                            Color.RGBToHSV(r, g, b, hsv)
+                            if (hsv[0] in 175f..215f && hsv[1] >= 0.45f && hsv[2] >= 0.55f) {
+                                lampPixels++
+                            }
+                        }
+                    }
+
+                    val now = System.currentTimeMillis()
+                    val minCooldown = if (isNightMode) 80L else 120L
+                    val isTallObstacle = (tallPixels >= 4) || (lampPixels >= 4)
+                    val hasObstacle = (obstaclePixels >= minObstaclePixels) || isTallObstacle
+
+                    if (hasObstacle) {
+                        clearFrames = 0
+                        if (!obstacleWasPresent && (now - lastTapTime) > minCooldown) {
+                            obstacleWasPresent = true
+                            lastTapTime = now
+                            tapCount++
+                            performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                            if (isTallObstacle) {
+                                handler.postDelayed({
+                                    tapCount++
+                                    performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                                }, 90L)
+                            }
+                        }
+                    } else {
+                        clearFrames++
+                        if (clearFrames >= 2) {
+                            obstacleWasPresent = false
+                        }
+                    }
+
+                    if (isNightMode != lastNightState || now - lastUiUpdate > 100) {
+                        lastUiUpdate = now
+                        val modeChanged = isNightMode != lastNightState
+                        lastNightState = isNightMode
+                        val pxCopy = obstaclePixels
+                        val tapCopy = tapCount
+                        val nightCopy = isNightMode
+                        handler.post {
+                            if (modeChanged) {
+                                updateOverlayPosition(
+                                    (screenWidth * x1Ratio).toInt(),
+                                    (screenWidth * x2Ratio).toInt()
+                                )
+                            }
+                            overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} | px:$pxCopy | $tapCopy"
+                            overlayBoxBorder?.setStroke(3, if (hasObstacle) Color.RED else Color.GREEN)
+                        }
+                    }
+                } finally {
+                    image.close()
+                }
+            }, handler)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Xəta: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun performTap(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 18)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    private fun cleanupCapture() {
+        removeDebugOverlay()
+        try {
+            mediaProjection?.unregisterCallback(projectionCallback)
+        } catch (_: Exception) {}
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+        mediaProjection?.stop()
+        mediaProjection = null
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {
+        cleanupCapture()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cleanupCapture()
+        isServiceRunning = false
+        instance = null
+    }
+}
