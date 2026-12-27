@@ -375,13 +375,17 @@ class ObstacleTapperService : AccessibilityService() {
                         isNightMode = hsv[2] < 0.42f
                     }
 
-                    // Oyun davam etdikcə (hər 10 saniyədə +0.02f, max +0.18f) ön kvadrat sağa sürüşür
+                    // Oyun davam etdikcə ön kvadrat sağa sürüşür (2x+ gecə rejimində daha sürətli və daha uzağa!)
                     val elapsedSec = ((nowFrame - runStartTime) / 1000L).coerceAtLeast(0L)
-                    val timeBoost = ((elapsedSec / 10L) * 0.02f).coerceAtMost(0.18f)
-                    val baseX1 = if (isNightMode) 0.49f else 0.40f
-                    val baseX2 = if (isNightMode) 0.64f else 0.51f
-                    val x1Ratio = (baseX1 + timeBoost).coerceAtMost(0.60f)
-                    val x2Ratio = (baseX2 + timeBoost).coerceAtMost(0.76f)
+                    val timeBoost = if (isNightMode) {
+                        ((elapsedSec / 8L) * 0.03f).coerceAtMost(0.28f)
+                    } else {
+                        ((elapsedSec / 10L) * 0.02f).coerceAtMost(0.18f)
+                    }
+                    val baseX1 = if (isNightMode) 0.50f else 0.40f
+                    val baseX2 = if (isNightMode) 0.65f else 0.51f
+                    val x1Ratio = (baseX1 + timeBoost).coerceAtMost(0.68f)
+                    val x2Ratio = (baseX2 + timeBoost).coerceAtMost(0.86f)
                     val scanXStart = (captureWidth * x1Ratio).toInt() + pad
                     val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
@@ -442,7 +446,7 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
-                    val minCooldown = ((if (isNightMode) 85L else 120L) - (elapsedSec / 10L) * 5L).coerceAtLeast(60L)
+                    val minCooldown = ((if (isNightMode) 75L else 120L) - (elapsedSec / 8L) * 5L).coerceAtLeast(45L)
                     val hasGroundObstacle = obstaclePixels >= minObstaclePixels
                     val isTallObstacle = (hasGroundObstacle && tallPixels >= 6) || (lampPixels >= 5)
                     val hasObstacle = hasGroundObstacle || (lampPixels >= 5)
@@ -457,7 +461,7 @@ class ObstacleTapperService : AccessibilityService() {
                             handler.postDelayed({
                                 tapCount++
                                 performTap(screenWidth * 0.5f, screenHeight * 0.45f)
-                            }, 90L)
+                            }, if (isNightMode) 70L else 90L)
                         }
                     }
 
