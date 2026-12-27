@@ -75,6 +75,9 @@ class ObstacleTapperService : AccessibilityService() {
     private var lastNightState = false
     private var obstacleWasPresent = false
     private var clearFrames = 0
+    private var runStartTime = 0L
+    private var lastX1Ratio = 0.40f
+    private var lastX2Ratio = 0.51f
     private val hsv = FloatArray(3)
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -213,6 +216,9 @@ class ObstacleTapperService : AccessibilityService() {
         lastNightState = false
         obstacleWasPresent = false
         clearFrames = 0
+        runStartTime = System.currentTimeMillis()
+        lastX1Ratio = 0.40f
+        lastX2Ratio = 0.51f
         try {
             startForegroundCompat()
 
@@ -279,8 +285,25 @@ class ObstacleTapperService : AccessibilityService() {
                         isNightMode = hsv[2] < 0.42f
                     }
 
-                    val x1Ratio = if (isNightMode) 0.49f else 0.40f
-                    val x2Ratio = if (isNightMode) 0.64f else 0.51f
+                    val nowFrame = System.currentTimeMillis()
+                    // Ağ "Bağlama yerə düşdü" pəncərəsi görünəndə sürəti yeni oyun üçün sıfırla
+                    val centerOffset = (captureHeight / 2) * rowStride + (captureWidth / 2) * pixelStride
+                    if (centerOffset >= 0 && centerOffset + 2 < limit) {
+                        val cr = buffer.get(centerOffset).toInt() and 0xFF
+                        val cg = buffer.get(centerOffset + 1).toInt() and 0xFF
+                        val cb = buffer.get(centerOffset + 2).toInt() and 0xFF
+                        if (cr > 245 && cg > 245 && cb > 245) {
+                            runStartTime = nowFrame
+                        }
+                    }
+
+                    // Oyun davam etdikcə (hər 10 saniyədə +0.02f, max +0.18f) kvadrat avtomatik sağa sürüşür
+                    val elapsedSec = ((nowFrame - runStartTime) / 1000L).coerceAtLeast(0L)
+                    val timeBoost = ((elapsedSec / 10L) * 0.02f).coerceAtMost(0.18f)
+                    val baseX1 = if (isNightMode) 0.49f else 0.40f
+                    val baseX2 = if (isNightMode) 0.64f else 0.51f
+                    val x1Ratio = (baseX1 + timeBoost).coerceAtMost(0.60f)
+                    val x2Ratio = (baseX2 + timeBoost).coerceAtMost(0.76f)
                     val scanXStart = (captureWidth * x1Ratio).toInt() + pad
                     val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
@@ -343,7 +366,7 @@ class ObstacleTapperService : AccessibilityService() {
                     }
 
                     val now = System.currentTimeMillis()
-                    val minCooldown = if (isNightMode) 80L else 120L
+                    val minCooldown = ((if (isNightMode) 85L else 120L) - (elapsedSec / 10L) * 5L).coerceAtLeast(60L)
                     val hasGroundObstacle = obstaclePixels >= minObstaclePixels
                     // Uzun maneə yalnız yerdəki kvadratda da maneə olduqda sayılır (arxa plan binaları səhv tullanma yaratmır)
                     val isTallObstacle = (hasGroundObstacle && tallPixels >= 6) || (lampPixels >= 5)
@@ -370,21 +393,28 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
-                    if (isNightMode != lastNightState || now - lastUiUpdate > 100) {
+                    val posChanged = (kotlin.math.abs(x1Ratio - lastX1Ratio) >= 0.01f) || (kotlin.math.abs(x2Ratio - lastX2Ratio) >= 0.01f)
+                    if (posChanged || isNightMode != lastNightState || now - lastUiUpdate > 100) {
                         lastUiUpdate = now
-                        val modeChanged = isNightMode != lastNightState
                         lastNightState = isNightMode
+                        if (posChanged) {
+                            lastX1Ratio = x1Ratio
+                            lastX2Ratio = x2Ratio
+                        }
                         val pxCopy = obstaclePixels
                         val tapCopy = tapCount
                         val nightCopy = isNightMode
+                        val x1Copy = x1Ratio
+                        val x2Copy = x2Ratio
+                        val speedStr = String.format("%.1fx", (if (nightCopy) 2.0f else 1.0f) + timeBoost * 5f)
                         handler.post {
-                            if (modeChanged) {
+                            if (posChanged) {
                                 updateOverlayPosition(
-                                    (screenWidth * x1Ratio).toInt(),
-                                    (screenWidth * x2Ratio).toInt()
+                                    (screenWidth * x1Copy).toInt(),
+                                    (screenWidth * x2Copy).toInt()
                                 )
                             }
-                            overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} | px:$pxCopy | $tapCopy"
+                            overlayLabel?.text = "$speedStr | px:$pxCopy | $tapCopy"
                             overlayBoxBorder?.setStroke(3, if (hasObstacle) Color.RED else Color.GREEN)
                         }
                     }
