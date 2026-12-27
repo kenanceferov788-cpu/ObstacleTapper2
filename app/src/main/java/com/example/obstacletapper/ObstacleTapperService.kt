@@ -352,8 +352,9 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
-                    // Kvadrat 1: Adamın yerdə (Y) / havada (H) olduğunu yoxla
+                    // Kvadrat 1: Adamın yerdə (Y) / havada (H) olması + maneə dəyməsi (təhlükə!)
                     var playerOrangePixels = 0
+                    var playerDangerPixels = 0
                     for (y in pScanY1..pScanY2 step 2) {
                         for (x in pScanX1..pScanX2 step 2) {
                             val offset = y * rowStride + x * pixelStride
@@ -362,12 +363,19 @@ class ObstacleTapperService : AccessibilityService() {
                             val g = buffer.get(offset + 1).toInt() and 0xFF
                             val b = buffer.get(offset + 2).toInt() and 0xFF
                             Color.RGBToHSV(r, g, b, hsv)
-                            if (hsv[0] in 8f..32f && hsv[1] >= 0.60f && hsv[2] >= 0.55f) {
+                            val pHue = hsv[0]
+                            val pSat = hsv[1]
+                            val pVal = hsv[2]
+                            if (pHue in 8f..32f && pSat >= 0.60f && pVal >= 0.55f) {
                                 playerOrangePixels++
+                            } else if (!(pHue in 8f..48f) && pSat >= 0.58f && pVal >= 0.40f) {
+                                // Adamın öz narıncı rəngindən və fondan fərqli canlı maneə rəngi
+                                playerDangerPixels++
                             }
                         }
                     }
                     val isGrounded = playerOrangePixels >= 6
+                    val playerHitDanger = playerDangerPixels >= 10
 
                     // Sabit Gündüz (1x) / Gecə (2x) rejimi — sıçrayışsız!
                     val skyOffset = skySampleY * rowStride + skySampleX * pixelStride
@@ -467,7 +475,18 @@ class ObstacleTapperService : AccessibilityService() {
                     }
 
                     var usedAirRescue = false
-                    if (isGrounded) {
+                    if (playerHitDanger && (nowFrame - lastTapTime) > 85L) {
+                        // TƏCİLİ XİLAS: maneə adamın kvadratına dəydi -> dərhal 2 dəfə vur!
+                        hasUsedMidAirJump = true
+                        usedAirRescue = true
+                        lastTapTime = nowFrame
+                        tapCount++
+                        performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                        handler.postDelayed({
+                            tapCount++
+                            performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                        }, 40L)
+                    } else if (isGrounded) {
                         hasUsedMidAirJump = false
                         if (hasObstacle && (nowFrame - lastTapTime) > minCooldown) {
                             obstacleClearedSinceJump = false
@@ -507,7 +526,10 @@ class ObstacleTapperService : AccessibilityService() {
                         val x1Copy = x1Ratio
                         val x2Copy = x2Ratio
                         val groundedCopy = isGrounded
+                        val secCopy = elapsedSec
+                        val boostPct = (timeBoost * 100f).toInt()
                         val airCopy = usedAirRescue || hasUsedMidAirJump
+                        val dangerCopy = playerHitDanger
                         handler.post {
                             if (posChanged) {
                                 updateOverlayPosition(
@@ -515,11 +537,11 @@ class ObstacleTapperService : AccessibilityService() {
                                     (screenWidth * x2Copy).toInt()
                                 )
                             }
-                            overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} | px:$pxCopy | $tapCopy"
+                            overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} ${secCopy}s +$boostPct | $pxCopy"
                             overlayBoxBorder?.setStroke(3, if (hasObstacle) Color.RED else Color.GREEN)
 
-                            playerOverlayLabel?.text = if (groundedCopy) "Y" else if (airCopy) "H2" else "H"
-                            playerOverlayBorder?.setStroke(3, if (groundedCopy) Color.CYAN else if (airCopy) Color.MAGENTA else Color.YELLOW)
+                            playerOverlayLabel?.text = if (dangerCopy) "!" else if (groundedCopy) "Y" else if (airCopy) "H2" else "H"
+                            playerOverlayBorder?.setStroke(3, if (dangerCopy) Color.RED else if (groundedCopy) Color.CYAN else if (airCopy) Color.MAGENTA else Color.YELLOW)
                         }
                     }
                 } finally {
