@@ -62,6 +62,7 @@ class ObstacleTapperService : AccessibilityService() {
     private var overlayContainer: LinearLayout? = null
     private var overlayLabel: TextView? = null
     private var overlayBoxBorder: GradientDrawable? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var screenWidth = 1080
@@ -71,6 +72,7 @@ class ObstacleTapperService : AccessibilityService() {
     private var lastTapTime = 0L
     private var tapCount = 0
     private var lastUiUpdate = 0L
+    private var lastNightState = false
     private val hsv = FloatArray(3)
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -102,7 +104,7 @@ class ObstacleTapperService : AccessibilityService() {
             setBackgroundColor(Color.argb(140, 0, 0, 0))
             textSize = 9f
             gravity = Gravity.CENTER
-            text = "px:0 | tap:0"
+            text = "1x | px:0"
         }
 
         val border = GradientDrawable().apply {
@@ -139,6 +141,17 @@ class ObstacleTapperService : AccessibilityService() {
             overlayContainer = container
             overlayLabel = label
             overlayBoxBorder = border
+            overlayParams = params
+        } catch (_: Exception) {}
+    }
+
+    private fun updateOverlayPosition(x1: Int, x2: Int) {
+        val params = overlayParams ?: return
+        val container = overlayContainer ?: return
+        params.x = x1
+        params.width = (x2 - x1).coerceAtLeast(60)
+        try {
+            windowManager?.updateViewLayout(container, params)
         } catch (_: Exception) {}
     }
 
@@ -151,6 +164,7 @@ class ObstacleTapperService : AccessibilityService() {
         overlayContainer = null
         overlayLabel = null
         overlayBoxBorder = null
+        overlayParams = null
     }
 
     private fun startForegroundCompat() {
@@ -194,6 +208,7 @@ class ObstacleTapperService : AccessibilityService() {
     ) {
         cleanupCapture()
         tapCount = 0
+        lastNightState = false
         try {
             startForegroundCompat()
 
@@ -205,23 +220,21 @@ class ObstacleTapperService : AccessibilityService() {
             val captureWidth = (screenWidth / 2).coerceAtLeast(360)
             val captureHeight = (screenHeight / 2).coerceAtLeast(640)
 
-            // Dar və dəqiq kvadrat (maneənin keçdiyi səki hissəsi)
-            val boxX1Ratio = 0.43f
-            val boxX2Ratio = 0.58f
             val boxY1Ratio = 0.658f
             val boxY2Ratio = 0.688f
+            val pad = 4
 
-            // Overlay çərçivəsini oxumamaq üçün bir neçə piksel içəridən skan edirik
-            val pad = 5
-            val scanXStart = (captureWidth * boxX1Ratio).toInt() + pad
-            val scanXEnd = (captureWidth * boxX2Ratio).toInt() - pad
             val scanYStart = (captureHeight * boxY1Ratio).toInt() + pad
             val scanYEnd = (captureHeight * boxY2Ratio).toInt() - pad
+            val lampY1 = (captureHeight * 0.56f).toInt()
+            val lampY2 = (captureHeight * 0.62f).toInt()
+            val skySampleX = (captureWidth * 0.50f).toInt()
+            val skySampleY = (captureHeight * 0.25f).toInt()
 
             showDebugOverlay(
-                (screenWidth * boxX1Ratio).toInt(),
+                (screenWidth * 0.42f).toInt(),
                 (screenHeight * boxY1Ratio).toInt(),
-                (screenWidth * boxX2Ratio).toInt(),
+                (screenWidth * 0.58f).toInt(),
                 (screenHeight * boxY2Ratio).toInt()
             )
 
@@ -237,10 +250,9 @@ class ObstacleTapperService : AccessibilityService() {
                 handler
             )
 
-            // MainActivity slider (10..150) həssaslıq üçün lazım olan minimum piksel sayını tənzimləyir
-            val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 15)).coerceIn(5, 16)
+            val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
 
-            Toast.makeText(this, "İzləmə başladı! Kiçik kvadrat aktivdir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "İzləmə başladı! 1x/2x rejimi aktivdir", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -250,6 +262,23 @@ class ObstacleTapperService : AccessibilityService() {
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
                     val limit = buffer.limit()
+
+                    // Səma parlaqlığına görə Gecə (2x sürət) rejimini avtomatik müəyyən et
+                    val skyOffset = skySampleY * rowStride + skySampleX * pixelStride
+                    var isNightMode = false
+                    if (skyOffset >= 0 && skyOffset + 2 < limit) {
+                        val sr = buffer.get(skyOffset).toInt() and 0xFF
+                        val sg = buffer.get(skyOffset + 1).toInt() and 0xFF
+                        val sb = buffer.get(skyOffset + 2).toInt() and 0xFF
+                        Color.RGBToHSV(sr, sg, sb, hsv)
+                        isNightMode = hsv[2] < 0.42f
+                    }
+
+                    // 2x sürətdə maneəni daha sağdan/erkən tut
+                    val x1Ratio = if (isNightMode) 0.50f else 0.42f
+                    val x2Ratio = if (isNightMode) 0.72f else 0.58f
+                    val scanXStart = (captureWidth * x1Ratio).toInt() + pad
+                    val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
                     var obstaclePixels = 0
 
@@ -267,54 +296,61 @@ class ObstacleTapperService : AccessibilityService() {
                             val sat = hsv[1]
                             val valBright = hsv[2]
 
-                            // Açıq krem/ağ/bej arxa plan rənglərini istisna et
-                            val isLightNeutral = (sat < 0.25f && valBright > 0.70f)
+                            // Açıq/ağ/bej gündüz fonu və tünd gecə fonunu istisna et
+                            val isLightNeutral = (sat < 0.35f && valBright > 0.45f)
                             val isBgBeige = (hue in 16f..48f && sat < 0.62f && valBright > 0.60f)
+                            val isDarkBg = (valBright < 0.38f)
 
-                            if (isLightNeutral || isBgBeige) continue
+                            if (isLightNeutral || isBgBeige || isDarkBg) continue
 
-                            // Qalan istənilən canlı və ya tünd rəng (qırmızı, yaşıl, mavi, çəhrayı, bənövşəyi, sarı, tünd/qara) maneədir
-                            val isVividObstacle = (sat >= 0.42f && valBright >= 0.25f)
-                            val isDarkObstacle = (valBright <= 0.36f)
-
-                            if (isVividObstacle || isDarkObstacle) {
+                            // İstənilən parlaq/canlı maneə rəngi (qırmızı, bənövşəyi, mavi, yaşıl, sarı, firuzəyi, çəhrayı)
+                            if (sat >= 0.45f && valBright >= 0.38f) {
                                 obstaclePixels++
                             }
                         }
                     }
 
-                    val now = System.currentTimeMillis()
-                    val lampY1 = (captureHeight * 0.56f).toInt()
-val lampY2 = (captureHeight * 0.62f).toInt()
-var lampPixels = 0
-for (y in lampY1..lampY2 step 2) {
-    for (x in scanXStart..scanXEnd step 2) {
-        val offset = y * rowStride + x * pixelStride
-        if (offset < 0 || offset + 2 >= limit) continue
-        val r = buffer.get(offset).toInt() and 0xFF
-        val g = buffer.get(offset + 1).toInt() and 0xFF
-        val b = buffer.get(offset + 2).toInt() and 0xFF
-        Color.RGBToHSV(r, g, b, hsv)
-        if (hsv[0] in 175f..215f && hsv[1] >= 0.45f && hsv[2] >= 0.55f) {
-            lampPixels++
-        }
-    }
-}
-val effectiveCooldown = cooldownMs.coerceAtMost(150L)
-val triggered = (obstaclePixels >= minObstaclePixels) || (lampPixels >= 4)
-if (triggered && (now - lastTapTime) > effectiveCooldown) {
+                    // Ağ dirəyin parlaq firuzəyi başlığını yuxarıdan tut
+                    var lampPixels = 0
+                    for (y in lampY1..lampY2 step 2) {
+                        for (x in scanXStart..scanXEnd step 2) {
+                            val offset = y * rowStride + x * pixelStride
+                            if (offset < 0 || offset + 2 >= limit) continue
+                            val r = buffer.get(offset).toInt() and 0xFF
+                            val g = buffer.get(offset + 1).toInt() and 0xFF
+                            val b = buffer.get(offset + 2).toInt() and 0xFF
+                            Color.RGBToHSV(r, g, b, hsv)
+                            if (hsv[0] in 175f..215f && hsv[1] >= 0.45f && hsv[2] >= 0.55f) {
+                                lampPixels++
+                            }
+                        }
+                    }
 
+                    val now = System.currentTimeMillis()
+                    val effectiveCooldown = if (isNightMode) 100L else cooldownMs.coerceAtMost(140L)
+                    val triggered = (obstaclePixels >= minObstaclePixels) || (lampPixels >= 4)
+
+                    if (triggered && (now - lastTapTime) > effectiveCooldown) {
                         lastTapTime = now
                         tapCount++
                         performTap(screenWidth * 0.5f, screenHeight * 0.45f)
                     }
 
-                    if (now - lastUiUpdate > 100) {
+                    if (isNightMode != lastNightState || now - lastUiUpdate > 100) {
                         lastUiUpdate = now
+                        val modeChanged = isNightMode != lastNightState
+                        lastNightState = isNightMode
                         val pxCopy = obstaclePixels
                         val tapCopy = tapCount
+                        val nightCopy = isNightMode
                         handler.post {
-                            overlayLabel?.text = "px:$pxCopy | tap:$tapCopy"
+                            if (modeChanged) {
+                                updateOverlayPosition(
+                                    (screenWidth * x1Ratio).toInt(),
+                                    (screenWidth * x2Ratio).toInt()
+                                )
+                            }
+                            overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} | px:$pxCopy | $tapCopy"
                             overlayBoxBorder?.setStroke(3, if (triggered) Color.RED else Color.GREEN)
                         }
                     }
@@ -329,7 +365,7 @@ if (triggered && (now - lastTapTime) > effectiveCooldown) {
 
     private fun performTap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 30)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 25)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, null, null)
     }
