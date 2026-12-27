@@ -82,6 +82,8 @@ class ObstacleTapperService : AccessibilityService() {
     private var lastUiUpdate = 0L
     private var lastNightState = false
     private var hasUsedMidAirJump = false
+    private var obstacleClearedSinceJump = false
+    private var clearAirFrames = 0
     private var runStartTime = 0L
     private var lastX1Ratio = 0.40f
     private var lastX2Ratio = 0.51f
@@ -264,6 +266,8 @@ class ObstacleTapperService : AccessibilityService() {
         tapCount = 0
         lastNightState = false
         hasUsedMidAirJump = false
+        obstacleClearedSinceJump = false
+        clearAirFrames = 0
         runStartTime = System.currentTimeMillis()
         lastX1Ratio = 0.40f
         lastX2Ratio = 0.51f
@@ -380,7 +384,7 @@ class ObstacleTapperService : AccessibilityService() {
                     // Oyun davam etdikcə ön kvadrat sağa sürüşür (2x+ gecə rejimində daha sürətli və daha uzağa!)
                     val elapsedSec = ((nowFrame - runStartTime) / 1000L).coerceAtLeast(0L)
                     val timeBoost = if (isNightMode) {
-                        ((elapsedSec / 8L) * 0.03f).coerceAtMost(0.28f)
+                        ((elapsedSec / 6L) * 0.025f).coerceAtMost(0.30f)
                     } else {
                         ((elapsedSec / 10L) * 0.02f).coerceAtMost(0.18f)
                     }
@@ -457,11 +461,23 @@ class ObstacleTapperService : AccessibilityService() {
                     val isTallObstacle = (hasGroundObstacle && tallPixels >= if (isNightMode) 4 else 6) || (lampPixels >= 4)
                     val hasObstacle = hasGroundObstacle || (lampPixels >= 5)
 
-                    // QARŞILIQLI MƏNTİQ (Yerdə + Havada 2-ci maneə):
+                    // Eyni maneəni 2-ci dəfə saymamaq üçün kvadratın boşaldığını yoxla
+                    if (!hasObstacle) {
+                        clearAirFrames++
+                        if (clearAirFrames >= 2) {
+                            obstacleClearedSinceJump = true
+                        }
+                    } else {
+                        clearAirFrames = 0
+                    }
+
+                    // QARŞILIQLI MƏNTİQ (Yerdə + Yalnız YENİ 2-ci maneə üçün havada H2):
                     var usedAirRescue = false
                     if (isGrounded) {
                         hasUsedMidAirJump = false
                         if (hasObstacle && (nowFrame - lastTapTime) > minCooldown) {
+                            obstacleClearedSinceJump = false
+                            clearAirFrames = 0
                             lastTapTime = nowFrame
                             tapCount++
                             performTap(screenWidth * 0.5f, screenHeight * 0.45f)
@@ -473,9 +489,11 @@ class ObstacleTapperService : AccessibilityService() {
                                 }, if (isNightMode) 45L else 70L)
                             }
                         }
-                    } else if (!hasUsedMidAirJump && hasObstacle && (nowFrame - lastTapTime) > 130L) {
-                        // Havada ikən 2-ci maneə gələrsə: saxlanılmış double-jump-ı işə sal!
+                    } else if (!hasUsedMidAirJump && obstacleClearedSinceJump && hasObstacle && (nowFrame - lastTapTime) > 110L) {
+                        // Yalnız 1-ci maneə kvadratdan çıxıb və havada YENİ 2-ci maneə giribsə H2 et!
                         hasUsedMidAirJump = true
+                        obstacleClearedSinceJump = false
+                        clearAirFrames = 0
                         usedAirRescue = true
                         lastTapTime = nowFrame
                         tapCount++
