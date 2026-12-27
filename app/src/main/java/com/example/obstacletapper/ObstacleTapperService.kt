@@ -331,7 +331,7 @@ class ObstacleTapperService : AccessibilityService() {
                 handler
             )
 
-            val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
+            val minObstaclePixels = (6 + (diffThreshold.coerceIn(10, 150) / 16)).coerceIn(6, 15)
 
             Toast.makeText(this, "Real sürət izləməsi başladı!", Toast.LENGTH_SHORT).show()
 
@@ -362,7 +362,7 @@ class ObstacleTapperService : AccessibilityService() {
                     if (oldRow != null && dtMs in 8L..180L) {
                         var bestShift = 0
                         var bestScore = -1
-                        val maxShift = (captureWidth / 4).coerceAtLeast(40)
+                        val maxShift = (captureWidth / 12).coerceAtLeast(32)
                         for (shift in 0..maxShift) {
                             var score = 0
                             var x = shift
@@ -382,18 +382,18 @@ class ObstacleTapperService : AccessibilityService() {
                         if (bestShift == 0) {
                             // Yol dayanıbsa (Game Over / menyu) sürəti sakitcə 1.0x-ə qaytar
                             smoothedSpeedNorm = smoothedSpeedNorm * 0.90f + 1.07f * 0.10f
-                        } else if (instantSpeedNorm in 0.4f..6.0f) {
-                            smoothedSpeedNorm = smoothedSpeedNorm * 0.72f + instantSpeedNorm * 0.28f
+                        } else if (instantSpeedNorm in 0.5f..3.2f) {
+                            smoothedSpeedNorm = smoothedSpeedNorm * 0.85f + instantSpeedNorm * 0.15f
                         }
                     }
                     prevDashRow = curDashRow
                     prevFrameTime = nowFrame
 
                     // Fiziki sürətə görə kvadratın mövqeyini avtomatik hesabla (0.16s reaksiya qabaqlaması)
-                    val speedMultiplier = (smoothedSpeedNorm / 1.07f).coerceIn(0.8f, 4.0f)
-                    val leadRatio = (smoothedSpeedNorm * 0.16f).coerceIn(0.12f, 0.56f)
-                    val x1Ratio = (0.26f + leadRatio).coerceIn(0.38f, 0.68f)
-                    val x2Ratio = (x1Ratio + 0.13f).coerceIn(0.51f, 0.85f)
+                    val speedMultiplier = (smoothedSpeedNorm / 1.07f).coerceIn(0.9f, 2.6f)
+                    val leadRatio = (smoothedSpeedNorm * 0.13f).coerceIn(0.12f, 0.36f)
+                    val x1Ratio = (0.26f + leadRatio).coerceIn(0.38f, 0.60f)
+                    val x2Ratio = (x1Ratio + 0.13f).coerceIn(0.51f, 0.73f)
                     val scanXStart = (captureWidth * x1Ratio).toInt() + pad
                     val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
@@ -433,7 +433,7 @@ class ObstacleTapperService : AccessibilityService() {
                             val isDarkBg = (valBright < 0.38f)
 
                             if (isLightNeutral || isBgBeige || isDarkBg) continue
-                            if (sat >= 0.45f && valBright >= 0.38f) {
+                            if (sat >= 0.52f && valBright >= 0.38f) {
                                 obstaclePixels++
                             }
                         }
