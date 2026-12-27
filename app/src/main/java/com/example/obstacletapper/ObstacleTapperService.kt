@@ -193,4 +193,4 @@ class ObstacleTapperService : AccessibilityService() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION
+        if (Build.VERSION.SDK_INT >= Build.VERSION)
