@@ -24,6 +24,7 @@ import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
@@ -58,7 +59,9 @@ class ObstacleTapperService : AccessibilityService() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var windowManager: WindowManager? = null
-    private var debugOverlay: TextView? = null
+    private var overlayContainer: LinearLayout? = null
+    private var overlayLabel: TextView? = null
+    private var overlayBoxBorder: GradientDrawable? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var screenWidth = 1080
@@ -92,20 +95,33 @@ class ObstacleTapperService : AccessibilityService() {
 
     private fun showDebugOverlay(x1: Int, y1: Int, x2: Int, y2: Int) {
         removeDebugOverlay()
-        val border = GradientDrawable().apply {
-            setColor(Color.argb(40, 0, 255, 0))
-            setStroke(4, Color.GREEN)
-        }
-        val tv = TextView(this).apply {
-            background = border
-            setTextColor(Color.YELLOW)
-            textSize = 10f
+
+        val labelHeight = 36
+        val label = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(140, 0, 0, 0))
+            textSize = 9f
             gravity = Gravity.CENTER
             text = "px:0 | tap:0"
         }
+
+        val border = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            setStroke(3, Color.GREEN)
+        }
+        val boxView = TextView(this).apply {
+            background = border
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, labelHeight))
+            addView(boxView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (y2 - y1).coerceAtLeast(40)))
+        }
+
         val params = WindowManager.LayoutParams(
-            (x2 - x1).coerceAtLeast(80),
-            (y2 - y1).coerceAtLeast(50),
+            (x2 - x1).coerceAtLeast(60),
+            (y2 - y1).coerceAtLeast(40) + labelHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -115,21 +131,26 @@ class ObstacleTapperService : AccessibilityService() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = x1
-            y = y1
+            y = (y1 - labelHeight).coerceAtLeast(0)
         }
+
         try {
-            windowManager?.addView(tv, params)
-            debugOverlay = tv
+            windowManager?.addView(container, params)
+            overlayContainer = container
+            overlayLabel = label
+            overlayBoxBorder = border
         } catch (_: Exception) {}
     }
 
     private fun removeDebugOverlay() {
-        debugOverlay?.let {
+        overlayContainer?.let {
             try {
                 windowManager?.removeView(it)
             } catch (_: Exception) {}
         }
-        debugOverlay = null
+        overlayContainer = null
+        overlayLabel = null
+        overlayBoxBorder = null
     }
 
     private fun startForegroundCompat() {
@@ -184,17 +205,24 @@ class ObstacleTapperService : AccessibilityService() {
             val captureWidth = (screenWidth / 2).coerceAtLeast(360)
             val captureHeight = (screenHeight / 2).coerceAtLeast(640)
 
-            // Daha geniş skan zolağı: x=0.36..0.54, y=0.655..0.705
-            val scanXStart = (captureWidth * 0.36f).toInt()
-            val scanXEnd = (captureWidth * 0.54f).toInt()
-            val scanYStart = (captureHeight * 0.655f).toInt()
-            val scanYEnd = (captureHeight * 0.705f).toInt()
+            // Dar və dəqiq kvadrat (maneənin keçdiyi səki hissəsi)
+            val boxX1Ratio = 0.40f
+            val boxX2Ratio = 0.48f
+            val boxY1Ratio = 0.665f
+            val boxY2Ratio = 0.700f
+
+            // Overlay çərçivəsini oxumamaq üçün bir neçə piksel içəridən skan edirik
+            val pad = 5
+            val scanXStart = (captureWidth * boxX1Ratio).toInt() + pad
+            val scanXEnd = (captureWidth * boxX2Ratio).toInt() - pad
+            val scanYStart = (captureHeight * boxY1Ratio).toInt() + pad
+            val scanYEnd = (captureHeight * boxY2Ratio).toInt() - pad
 
             showDebugOverlay(
-                (screenWidth * 0.36f).toInt(),
-                (screenHeight * 0.655f).toInt(),
-                (screenWidth * 0.54f).toInt(),
-                (screenHeight * 0.705f).toInt()
+                (screenWidth * boxX1Ratio).toInt(),
+                (screenHeight * boxY1Ratio).toInt(),
+                (screenWidth * boxX2Ratio).toInt(),
+                (screenHeight * boxY2Ratio).toInt()
             )
 
             imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
@@ -209,10 +237,10 @@ class ObstacleTapperService : AccessibilityService() {
                 handler
             )
 
-            val minRedSat = (0.55f + (diffThreshold.coerceIn(10, 150) / 150f) * 0.22f)
-                .coerceIn(0.58f, 0.85f)
+            // MainActivity slider (10..150) həssaslıq üçün lazım olan minimum piksel sayını tənzimləyir
+            val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 15)).coerceIn(5, 16)
 
-            Toast.makeText(this, "İzləmə başladı! Yaşıl çərçivəyə baxın", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "İzləmə başladı! Kiçik kvadrat aktivdir", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -239,31 +267,37 @@ class ObstacleTapperService : AccessibilityService() {
                             val sat = hsv[1]
                             val valBright = hsv[2]
 
-                            if (valBright >= 0.35f) {
-                                val isRedObstacle = (hue < 20f || hue > 340f) && sat >= minRedSat
-                                val isGreenBush = (hue in 100f..160f && sat >= 0.50f)
-                                val isBlueBox = (hue in 190f..240f && sat >= 0.50f)
+                            // Açıq krem/ağ/bej arxa plan rənglərini istisna et
+                            val isLightNeutral = (sat < 0.25f && valBright > 0.70f)
+                            val isBgBeige = (hue in 16f..48f && sat < 0.62f && valBright > 0.60f)
 
-                                if (isRedObstacle || isGreenBush || isBlueBox) {
-                                    obstaclePixels++
-                                }
+                            if (isLightNeutral || isBgBeige) continue
+
+                            // Qalan istənilən canlı və ya tünd rəng (qırmızı, yaşıl, mavi, çəhrayı, bənövşəyi, sarı, tünd/qara) maneədir
+                            val isVividObstacle = (sat >= 0.42f && valBright >= 0.25f)
+                            val isDarkObstacle = (valBright <= 0.36f)
+
+                            if (isVividObstacle || isDarkObstacle) {
+                                obstaclePixels++
                             }
                         }
                     }
 
                     val now = System.currentTimeMillis()
-                    if (obstaclePixels >= 10 && (now - lastTapTime) > cooldownMs) {
+                    val triggered = obstaclePixels >= minObstaclePixels
+                    if (triggered && (now - lastTapTime) > cooldownMs) {
                         lastTapTime = now
                         tapCount++
                         performTap(screenWidth * 0.5f, screenHeight * 0.45f)
                     }
 
-                    if (now - lastUiUpdate > 120) {
+                    if (now - lastUiUpdate > 100) {
                         lastUiUpdate = now
                         val pxCopy = obstaclePixels
                         val tapCopy = tapCount
                         handler.post {
-                            debugOverlay?.text = "px:$pxCopy | tap:$tapCopy"
+                            overlayLabel?.text = "px:$pxCopy | tap:$tapCopy"
+                            overlayBoxBorder?.setStroke(3, if (triggered) Color.RED else Color.GREEN)
                         }
                     }
                 } finally {
