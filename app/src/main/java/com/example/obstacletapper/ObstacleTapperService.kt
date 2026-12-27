@@ -238,9 +238,9 @@ class ObstacleTapperService : AccessibilityService() {
             val skySampleY = (captureHeight * 0.25f).toInt()
 
             showDebugOverlay(
-                (screenWidth * 0.36f).toInt(),
+                (screenWidth * 0.40f).toInt(),
                 (screenHeight * boxY1Ratio).toInt(),
-                (screenWidth * 0.47f).toInt(),
+                (screenWidth * 0.51f).toInt(),
                 (screenHeight * boxY2Ratio).toInt()
             )
 
@@ -279,8 +279,8 @@ class ObstacleTapperService : AccessibilityService() {
                         isNightMode = hsv[2] < 0.42f
                     }
 
-                    val x1Ratio = if (isNightMode) 0.45f else 0.36f
-                    val x2Ratio = if (isNightMode) 0.60f else 0.47f
+                    val x1Ratio = if (isNightMode) 0.49f else 0.40f
+                    val x2Ratio = if (isNightMode) 0.64f else 0.51f
                     val scanXStart = (captureWidth * x1Ratio).toInt() + pad
                     val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
