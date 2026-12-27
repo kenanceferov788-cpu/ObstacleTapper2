@@ -61,13 +61,11 @@ class ObstacleTapperService : AccessibilityService() {
     private var imageReader: ImageReader? = null
     private var windowManager: WindowManager? = null
 
-    // Kvadrat 2 (ön maneə detektoru)
     private var overlayContainer: LinearLayout? = null
     private var overlayLabel: TextView? = null
     private var overlayBoxBorder: GradientDrawable? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
-    // Kvadrat 1 (adamın üstündəki yerdə/havada detektoru)
     private var playerOverlayContainer: LinearLayout? = null
     private var playerOverlayLabel: TextView? = null
     private var playerOverlayBorder: GradientDrawable? = null
@@ -81,16 +79,13 @@ class ObstacleTapperService : AccessibilityService() {
     private var lastTapTime = 0L
     private var tapCount = 0
     private var lastUiUpdate = 0L
+    private var lastNightState = false
     private var hasUsedMidAirJump = false
     private var obstacleClearedSinceJump = false
     private var clearAirFrames = 0
-
-    // Real yol xətti sürət izləməsi (heç bir vaxt aralığı təxmini yoxdur!)
-    private var prevDashRow: ByteArray? = null
-    private var prevFrameTime = 0L
-    private var smoothedSpeedNorm = 1.07f // ekran-eni / saniyə (1x videodan ölçülmüş başlanğıc)
-    private var lastX1Ratio = 0.43f
-    private var lastX2Ratio = 0.56f
+    private var runStartTime = 0L
+    private var lastX1Ratio = 0.42f
+    private var lastX2Ratio = 0.54f
     private val hsv = FloatArray(3)
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -126,7 +121,7 @@ class ObstacleTapperService : AccessibilityService() {
             setBackgroundColor(Color.argb(140, 0, 0, 0))
             textSize = 9f
             gravity = Gravity.CENTER
-            text = "1.0x | px:0"
+            text = "1x | px:0"
         }
         val border = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
@@ -245,7 +240,7 @@ class ObstacleTapperService : AccessibilityService() {
 
         val notif = notifBuilder
             .setContentTitle("Obstacle Tapper aktivdir")
-            .setContentText("Real sürət izləməsi aktivdir")
+            .setContentText("PACCO RUN sabit rejim")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 
@@ -266,14 +261,13 @@ class ObstacleTapperService : AccessibilityService() {
     ) {
         cleanupCapture()
         tapCount = 0
+        lastNightState = false
         hasUsedMidAirJump = false
         obstacleClearedSinceJump = false
         clearAirFrames = 0
-        prevDashRow = null
-        prevFrameTime = 0L
-        smoothedSpeedNorm = 1.07f
-        lastX1Ratio = 0.43f
-        lastX2Ratio = 0.56f
+        runStartTime = System.currentTimeMillis()
+        lastX1Ratio = 0.42f
+        lastX2Ratio = 0.54f
 
         try {
             startForegroundCompat()
@@ -288,8 +282,6 @@ class ObstacleTapperService : AccessibilityService() {
 
             val boxY1Ratio = 0.658f
             val boxY2Ratio = 0.688f
-            val dashRowY = (captureHeight * 0.7436f).toInt().coerceIn(0, captureHeight - 1)
-
             val pX1Ratio = 0.19f
             val pX2Ratio = 0.28f
             val pY1Ratio = 0.625f
@@ -307,6 +299,9 @@ class ObstacleTapperService : AccessibilityService() {
             val pScanX2 = (captureWidth * pX2Ratio).toInt() - pad
             val pScanY1 = (captureHeight * pY1Ratio).toInt() + pad
             val pScanY2 = (captureHeight * pY2Ratio).toInt() - pad
+
+            val skySampleX = (captureWidth * 0.50f).toInt()
+            val skySampleY = (captureHeight * 0.25f).toInt()
 
             showDebugOverlays(
                 (screenWidth * lastX1Ratio).toInt(),
@@ -331,9 +326,10 @@ class ObstacleTapperService : AccessibilityService() {
                 handler
             )
 
-            val minObstaclePixels = (6 + (diffThreshold.coerceIn(10, 150) / 16)).coerceIn(6, 15)
+            // Daha təmiz hədd: xırda fon ləkələrini maneə saymır
+            val minObstaclePixels = (8 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(8, 16)
 
-            Toast.makeText(this, "Real sürət izləməsi başladı!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Sabit 2-kvadratlı rejim başladı!", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -345,59 +341,18 @@ class ObstacleTapperService : AccessibilityService() {
                     val limit = buffer.limit()
                     val nowFrame = System.currentTimeMillis()
 
-                    // 1. REAL SÜRƏT ÖLÇMƏ: qara asfaltdakı ağ/bej yol xətlərini (y=0.7436) izlə
-                    val curDashRow = ByteArray(captureWidth)
-                    for (x in 0 until captureWidth) {
-                        val offset = dashRowY * rowStride + x * pixelStride
-                        if (offset < 0 || offset + 2 >= limit) continue
-                        val r = buffer.get(offset).toInt() and 0xFF
-                        val g = buffer.get(offset + 1).toInt() and 0xFF
-                        val b = buffer.get(offset + 2).toInt() and 0xFF
-                        val luma = (r + g + b) / 3
-                        curDashRow[x] = if (luma > 100) 1 else 0
-                    }
-
-                    val oldRow = prevDashRow
-                    val dtMs = nowFrame - prevFrameTime
-                    if (oldRow != null && dtMs in 8L..180L) {
-                        var bestShift = 0
-                        var bestScore = -1
-                        val maxShift = (captureWidth / 12).coerceAtLeast(32)
-                        for (shift in 0..maxShift) {
-                            var score = 0
-                            var x = shift
-                            while (x < captureWidth) {
-                                if (oldRow[x] == curDashRow[x - shift]) {
-                                    score++
-                                }
-                                x += 2
-                            }
-                            if (score > bestScore) {
-                                bestScore = score
-                                bestShift = shift
-                            }
-                        }
-                        val dtSec = dtMs / 1000f
-                        val instantSpeedNorm = (bestShift / captureWidth.toFloat()) / dtSec
-                        if (bestShift == 0) {
-                            // Yol dayanıbsa (Game Over / menyu) sürəti sakitcə 1.0x-ə qaytar
-                            smoothedSpeedNorm = smoothedSpeedNorm * 0.90f + 1.07f * 0.10f
-                        } else if (instantSpeedNorm in 0.5f..3.2f) {
-                            smoothedSpeedNorm = smoothedSpeedNorm * 0.85f + instantSpeedNorm * 0.15f
+                    // Ağ "Bağlama yerə düşdü" pəncərəsi görünəndə sürəti sıfırla
+                    val centerOffset = (captureHeight / 2) * rowStride + (captureWidth / 2) * pixelStride
+                    if (centerOffset >= 0 && centerOffset + 2 < limit) {
+                        val cr = buffer.get(centerOffset).toInt() and 0xFF
+                        val cg = buffer.get(centerOffset + 1).toInt() and 0xFF
+                        val cb = buffer.get(centerOffset + 2).toInt() and 0xFF
+                        if (cr > 245 && cg > 245 && cb > 245) {
+                            runStartTime = nowFrame
                         }
                     }
-                    prevDashRow = curDashRow
-                    prevFrameTime = nowFrame
 
-                    // Fiziki sürətə görə kvadratın mövqeyini avtomatik hesabla (0.16s reaksiya qabaqlaması)
-                    val speedMultiplier = (smoothedSpeedNorm / 1.07f).coerceIn(0.9f, 2.6f)
-                    val leadRatio = (smoothedSpeedNorm * 0.13f).coerceIn(0.12f, 0.36f)
-                    val x1Ratio = (0.26f + leadRatio).coerceIn(0.38f, 0.60f)
-                    val x2Ratio = (x1Ratio + 0.13f).coerceIn(0.51f, 0.73f)
-                    val scanXStart = (captureWidth * x1Ratio).toInt() + pad
-                    val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
-
-                    // 2. Kvadrat 1: Personajın narıncı köynəyi kvadratdadırsa -> yerdədir
+                    // Kvadrat 1: Adamın yerdə (Y) / havada (H) olduğunu yoxla
                     var playerOrangePixels = 0
                     for (y in pScanY1..pScanY2 step 2) {
                         for (x in pScanX1..pScanX2 step 2) {
@@ -414,7 +369,31 @@ class ObstacleTapperService : AccessibilityService() {
                     }
                     val isGrounded = playerOrangePixels >= 6
 
-                    // 3. Kvadrat 2: Ön maneə detektoru
+                    // Sabit Gündüz (1x) / Gecə (2x) rejimi — sıçrayışsız!
+                    val skyOffset = skySampleY * rowStride + skySampleX * pixelStride
+                    var isNightMode = false
+                    if (skyOffset >= 0 && skyOffset + 2 < limit) {
+                        val sr = buffer.get(skyOffset).toInt() and 0xFF
+                        val sg = buffer.get(skyOffset + 1).toInt() and 0xFF
+                        val sb = buffer.get(skyOffset + 2).toInt() and 0xFF
+                        Color.RGBToHSV(sr, sg, sb, hsv)
+                        isNightMode = hsv[2] < 0.42f
+                    }
+
+                    val elapsedSec = ((nowFrame - runStartTime) / 1000L).coerceAtLeast(0L)
+                    val timeBoost = if (isNightMode) {
+                        ((elapsedSec / 8L) * 0.025f).coerceAtMost(0.14f)
+                    } else {
+                        ((elapsedSec / 12L) * 0.02f).coerceAtMost(0.08f)
+                    }
+                    val baseX1 = if (isNightMode) 0.56f else 0.42f
+                    val baseX2 = if (isNightMode) 0.70f else 0.54f
+                    val x1Ratio = (baseX1 + timeBoost).coerceAtMost(0.68f)
+                    val x2Ratio = (baseX2 + timeBoost).coerceAtMost(0.82f)
+                    val scanXStart = (captureWidth * x1Ratio).toInt() + pad
+                    val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
+
+                    // Kvadrat 2: Yalnız güclü, canlı maneə rəngləri (sıfır səhv tullanma!)
                     var obstaclePixels = 0
                     for (y in scanYStart..scanYEnd step 2) {
                         for (x in scanXStart..scanXEnd step 2) {
@@ -428,18 +407,18 @@ class ObstacleTapperService : AccessibilityService() {
                             val sat = hsv[1]
                             val valBright = hsv[2]
 
-                            val isLightNeutral = (sat < 0.35f && valBright > 0.45f)
-                            val isBgBeige = (hue in 16f..48f && sat < 0.62f && valBright > 0.60f)
-                            val isDarkBg = (valBright < 0.38f)
+                            val isLightNeutral = (sat < 0.40f && valBright > 0.40f)
+                            val isBgBeige = (hue in 14f..50f && sat < 0.66f && valBright > 0.55f)
+                            val isDarkBg = (valBright < 0.40f)
 
                             if (isLightNeutral || isBgBeige || isDarkBg) continue
-                            if (sat >= 0.52f && valBright >= 0.38f) {
+                            if (sat >= 0.55f && valBright >= 0.40f) {
                                 obstaclePixels++
                             }
                         }
                     }
 
-                    val extraRight = ((speedMultiplier - 1.0f) * captureWidth * 0.06f).toInt().coerceIn(0, (captureWidth * 0.12f).toInt())
+                    val extraRight = if (isNightMode) (captureWidth * 0.05f).toInt() else 0
                     val tallScanXEnd = (scanXEnd + extraRight).coerceAtMost(captureWidth - pad)
 
                     var tallPixels = 0
@@ -451,7 +430,7 @@ class ObstacleTapperService : AccessibilityService() {
                             val g = buffer.get(offset + 1).toInt() and 0xFF
                             val b = buffer.get(offset + 2).toInt() and 0xFF
                             Color.RGBToHSV(r, g, b, hsv)
-                            if (hsv[1] >= 0.45f && hsv[2] >= 0.38f && !(hsv[0] in 16f..48f && hsv[1] < 0.62f && hsv[2] > 0.60f)) {
+                            if (hsv[1] >= 0.55f && hsv[2] >= 0.40f && !(hsv[0] in 14f..50f && hsv[1] < 0.66f && hsv[2] > 0.55f)) {
                                 tallPixels++
                             }
                         }
@@ -466,16 +445,16 @@ class ObstacleTapperService : AccessibilityService() {
                             val g = buffer.get(offset + 1).toInt() and 0xFF
                             val b = buffer.get(offset + 2).toInt() and 0xFF
                             Color.RGBToHSV(r, g, b, hsv)
-                            if (hsv[0] in 175f..215f && hsv[1] >= 0.45f && hsv[2] >= 0.55f) {
+                            if (hsv[0] in 175f..215f && hsv[1] >= 0.50f && hsv[2] >= 0.55f) {
                                 lampPixels++
                             }
                         }
                     }
 
-                    val minCooldown = (120f / speedMultiplier).toLong().coerceIn(45L, 120L)
-                    val doubleJumpDelay = (75f / speedMultiplier).toLong().coerceIn(38L, 75L)
+                    val minCooldown = if (isNightMode) 50L else 100L
+                    val doubleJumpDelay = if (isNightMode) 40L else 65L
                     val hasGroundObstacle = obstaclePixels >= minObstaclePixels
-                    val isTallObstacle = (hasGroundObstacle && tallPixels >= if (speedMultiplier >= 1.5f) 4 else 6) || (lampPixels >= 4)
+                    val isTallObstacle = (hasGroundObstacle && tallPixels >= 6) || (lampPixels >= 5)
                     val hasObstacle = hasGroundObstacle || (lampPixels >= 5)
 
                     if (!hasObstacle) {
@@ -504,7 +483,7 @@ class ObstacleTapperService : AccessibilityService() {
                                 }, doubleJumpDelay)
                             }
                         }
-                    } else if (!hasUsedMidAirJump && obstacleClearedSinceJump && hasObstacle && (nowFrame - lastTapTime) > 105L) {
+                    } else if (!hasUsedMidAirJump && obstacleClearedSinceJump && hasObstacle && (nowFrame - lastTapTime) > 110L) {
                         hasUsedMidAirJump = true
                         obstacleClearedSinceJump = false
                         clearAirFrames = 0
@@ -515,19 +494,20 @@ class ObstacleTapperService : AccessibilityService() {
                     }
 
                     val posChanged = (abs(x1Ratio - lastX1Ratio) >= 0.01f) || (abs(x2Ratio - lastX2Ratio) >= 0.01f)
-                    if (posChanged || nowFrame - lastUiUpdate > 100) {
+                    if (posChanged || isNightMode != lastNightState || nowFrame - lastUiUpdate > 100) {
                         lastUiUpdate = nowFrame
+                        lastNightState = isNightMode
                         if (posChanged) {
                             lastX1Ratio = x1Ratio
                             lastX2Ratio = x2Ratio
                         }
                         val pxCopy = obstaclePixels
                         val tapCopy = tapCount
+                        val nightCopy = isNightMode
                         val x1Copy = x1Ratio
                         val x2Copy = x2Ratio
                         val groundedCopy = isGrounded
                         val airCopy = usedAirRescue || hasUsedMidAirJump
-                        val speedStr = String.format("%.1fx", speedMultiplier)
                         handler.post {
                             if (posChanged) {
                                 updateOverlayPosition(
@@ -535,7 +515,7 @@ class ObstacleTapperService : AccessibilityService() {
                                     (screenWidth * x2Copy).toInt()
                                 )
                             }
-                            overlayLabel?.text = "$speedStr | px:$pxCopy | $tapCopy"
+                            overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} | px:$pxCopy | $tapCopy"
                             overlayBoxBorder?.setStroke(3, if (hasObstacle) Color.RED else Color.GREEN)
 
                             playerOverlayLabel?.text = if (groundedCopy) "Y" else if (airCopy) "H2" else "H"
