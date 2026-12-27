@@ -206,10 +206,10 @@ class ObstacleTapperService : AccessibilityService() {
             val captureHeight = (screenHeight / 2).coerceAtLeast(640)
 
             // Dar və dəqiq kvadrat (maneənin keçdiyi səki hissəsi)
-            val boxX1Ratio = 0.40f
-            val boxX2Ratio = 0.48f
-            val boxY1Ratio = 0.665f
-            val boxY2Ratio = 0.700f
+            val boxX1Ratio = 0.43f
+            val boxX2Ratio = 0.58f
+            val boxY1Ratio = 0.658f
+            val boxY2Ratio = 0.688f
 
             // Overlay çərçivəsini oxumamaq üçün bir neçə piksel içəridən skan edirik
             val pad = 5
@@ -284,8 +284,26 @@ class ObstacleTapperService : AccessibilityService() {
                     }
 
                     val now = System.currentTimeMillis()
-                    val triggered = obstaclePixels >= minObstaclePixels
-                    if (triggered && (now - lastTapTime) > cooldownMs) {
+                    val lampY1 = (captureHeight * 0.56f).toInt()
+val lampY2 = (captureHeight * 0.62f).toInt()
+var lampPixels = 0
+for (y in lampY1..lampY2 step 2) {
+    for (x in scanXStart..scanXEnd step 2) {
+        val offset = y * rowStride + x * pixelStride
+        if (offset < 0 || offset + 2 >= limit) continue
+        val r = buffer.get(offset).toInt() and 0xFF
+        val g = buffer.get(offset + 1).toInt() and 0xFF
+        val b = buffer.get(offset + 2).toInt() and 0xFF
+        Color.RGBToHSV(r, g, b, hsv)
+        if (hsv[0] in 175f..215f && hsv[1] >= 0.45f && hsv[2] >= 0.55f) {
+            lampPixels++
+        }
+    }
+}
+val effectiveCooldown = cooldownMs.coerceAtMost(150L)
+val triggered = (obstaclePixels >= minObstaclePixels) || (lampPixels >= 4)
+if (triggered && (now - lastTapTime) > effectiveCooldown) {
+
                         lastTapTime = now
                         tapCount++
                         performTap(screenWidth * 0.5f, screenHeight * 0.45f)
@@ -311,7 +329,7 @@ class ObstacleTapperService : AccessibilityService() {
 
     private fun performTap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 70)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 30)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, null, null)
     }
