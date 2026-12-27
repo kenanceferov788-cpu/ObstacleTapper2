@@ -73,6 +73,8 @@ class ObstacleTapperService : AccessibilityService() {
     private var tapCount = 0
     private var lastUiUpdate = 0L
     private var lastNightState = false
+    private var obstacleWasPresent = false
+    private var clearFrames = 0
     private val hsv = FloatArray(3)
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -209,6 +211,8 @@ class ObstacleTapperService : AccessibilityService() {
         cleanupCapture()
         tapCount = 0
         lastNightState = false
+        obstacleWasPresent = false
+        clearFrames = 0
         try {
             startForegroundCompat()
 
@@ -232,9 +236,9 @@ class ObstacleTapperService : AccessibilityService() {
             val skySampleY = (captureHeight * 0.25f).toInt()
 
             showDebugOverlay(
-                (screenWidth * 0.42f).toInt(),
+                (screenWidth * 0.36f).toInt(),
                 (screenHeight * boxY1Ratio).toInt(),
-                (screenWidth * 0.58f).toInt(),
+                (screenWidth * 0.47f).toInt(),
                 (screenHeight * boxY2Ratio).toInt()
             )
 
@@ -252,7 +256,7 @@ class ObstacleTapperService : AccessibilityService() {
 
             val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
 
-            Toast.makeText(this, "İzləmə başladı! Rapid re-tap aktivdir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "İzləmə başladı! Tək-tullanma rejimi aktivdir", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -274,9 +278,9 @@ class ObstacleTapperService : AccessibilityService() {
                         isNightMode = hsv[2] < 0.42f
                     }
 
-                    // 2x sürətdə maneəni daha sağdan/erkən tut
-                    val x1Ratio = if (isNightMode) 0.50f else 0.42f
-                    val x2Ratio = if (isNightMode) 0.72f else 0.58f
+                    // Minimum boşluq üçün sıxlaşdırılmış skan zonası
+                    val x1Ratio = if (isNightMode) 0.45f else 0.36f
+                    val x2Ratio = if (isNightMode) 0.60f else 0.47f
                     val scanXStart = (captureWidth * x1Ratio).toInt() + pad
                     val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
@@ -325,14 +329,23 @@ class ObstacleTapperService : AccessibilityService() {
                     }
 
                     val now = System.currentTimeMillis()
-                    // Dalbadal maneələrdə ayaq yerə dəyən an tullanmaq üçün sürətli təkrar toxunma (rapid re-tap)
-                    val effectiveCooldown = if (isNightMode) 60L else 75L
-                    val triggered = (obstaclePixels >= minObstaclePixels) || (lampPixels >= 4)
+                    val minCooldown = if (isNightMode) 80L else 120L
+                    val hasObstacle = (obstaclePixels >= minObstaclePixels) || (lampPixels >= 4)
 
-                    if (triggered && (now - lastTapTime) > effectiveCooldown) {
-                        lastTapTime = now
-                        tapCount++
-                        performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                    // 1 maneəyə yalnız 1 tək toxunma (double-jump olmasın!)
+                    if (hasObstacle) {
+                        clearFrames = 0
+                        if (!obstacleWasPresent && (now - lastTapTime) > minCooldown) {
+                            obstacleWasPresent = true
+                            lastTapTime = now
+                            tapCount++
+                            performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                        }
+                    } else {
+                        clearFrames++
+                        if (clearFrames >= 2) {
+                            obstacleWasPresent = false
+                        }
                     }
 
                     if (isNightMode != lastNightState || now - lastUiUpdate > 100) {
@@ -350,7 +363,7 @@ class ObstacleTapperService : AccessibilityService() {
                                 )
                             }
                             overlayLabel?.text = "${if (nightCopy) "2x" else "1x"} | px:$pxCopy | $tapCopy"
-                            overlayBoxBorder?.setStroke(3, if (triggered) Color.RED else Color.GREEN)
+                            overlayBoxBorder?.setStroke(3, if (hasObstacle) Color.RED else Color.GREEN)
                         }
                     }
                 } finally {
