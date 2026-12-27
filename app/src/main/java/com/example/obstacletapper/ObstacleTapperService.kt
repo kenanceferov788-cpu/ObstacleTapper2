@@ -59,10 +59,18 @@ class ObstacleTapperService : AccessibilityService() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var windowManager: WindowManager? = null
+
+    // Kvadrat 2 (ön maneə detektoru)
     private var overlayContainer: LinearLayout? = null
     private var overlayLabel: TextView? = null
     private var overlayBoxBorder: GradientDrawable? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+
+    // Kvadrat 1 (adamın üstündəki yerdə/havada detektoru)
+    private var playerOverlayContainer: LinearLayout? = null
+    private var playerOverlayLabel: TextView? = null
+    private var playerOverlayBorder: GradientDrawable? = null
+
     private val handler = Handler(Looper.getMainLooper())
 
     private var screenWidth = 1080
@@ -73,8 +81,6 @@ class ObstacleTapperService : AccessibilityService() {
     private var tapCount = 0
     private var lastUiUpdate = 0L
     private var lastNightState = false
-    private var obstacleWasPresent = false
-    private var clearFrames = 0
     private var runStartTime = 0L
     private var lastX1Ratio = 0.40f
     private var lastX2Ratio = 0.51f
@@ -100,35 +106,35 @@ class ObstacleTapperService : AccessibilityService() {
         screenDensity = metrics.densityDpi
     }
 
-    private fun showDebugOverlay(x1: Int, y1: Int, x2: Int, y2: Int) {
-        removeDebugOverlay()
+    private fun showDebugOverlays(
+        frontX1: Int, frontY1: Int, frontX2: Int, frontY2: Int,
+        playerX1: Int, playerY1: Int, playerX2: Int, playerY2: Int
+    ) {
+        removeDebugOverlays()
 
         val labelHeight = 36
+
+        // Ön maneə kvadratı
         val label = TextView(this).apply {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(140, 0, 0, 0))
             textSize = 9f
             gravity = Gravity.CENTER
-            text = "1x | px:0"
+            text = "1.0x | px:0"
         }
-
         val border = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
             setStroke(3, Color.GREEN)
         }
-        val boxView = TextView(this).apply {
-            background = border
-        }
-
+        val boxView = TextView(this).apply { background = border }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(label, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, labelHeight))
-            addView(boxView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (y2 - y1).coerceAtLeast(40)))
+            addView(boxView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (frontY2 - frontY1).coerceAtLeast(40)))
         }
-
         val params = WindowManager.LayoutParams(
-            (x2 - x1).coerceAtLeast(60),
-            (y2 - y1).coerceAtLeast(40) + labelHeight,
+            (frontX2 - frontX1).coerceAtLeast(60),
+            (frontY2 - frontY1).coerceAtLeast(40) + labelHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -137,8 +143,41 @@ class ObstacleTapperService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = x1
-            y = (y1 - labelHeight).coerceAtLeast(0)
+            x = frontX1
+            y = (frontY1 - labelHeight).coerceAtLeast(0)
+        }
+
+        // Adamın üstündəki yerdə/havada kvadratı
+        val pLabel = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(140, 0, 0, 0))
+            textSize = 9f
+            gravity = Gravity.CENTER
+            text = "Y"
+        }
+        val pBorder = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            setStroke(3, Color.CYAN)
+        }
+        val pBoxView = TextView(this).apply { background = pBorder }
+        val pContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(pLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, labelHeight))
+            addView(pBoxView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (playerY2 - playerY1).coerceAtLeast(40)))
+        }
+        val pParams = WindowManager.LayoutParams(
+            (playerX2 - playerX1).coerceAtLeast(50),
+            (playerY2 - playerY1).coerceAtLeast(40) + labelHeight,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = playerX1
+            y = (playerY1 - labelHeight).coerceAtLeast(0)
         }
 
         try {
@@ -147,6 +186,11 @@ class ObstacleTapperService : AccessibilityService() {
             overlayLabel = label
             overlayBoxBorder = border
             overlayParams = params
+
+            windowManager?.addView(pContainer, pParams)
+            playerOverlayContainer = pContainer
+            playerOverlayLabel = pLabel
+            playerOverlayBorder = pBorder
         } catch (_: Exception) {}
     }
 
@@ -160,16 +204,20 @@ class ObstacleTapperService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
-    private fun removeDebugOverlay() {
+    private fun removeDebugOverlays() {
         overlayContainer?.let {
-            try {
-                windowManager?.removeView(it)
-            } catch (_: Exception) {}
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
+        }
+        playerOverlayContainer?.let {
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
         }
         overlayContainer = null
         overlayLabel = null
         overlayBoxBorder = null
         overlayParams = null
+        playerOverlayContainer = null
+        playerOverlayLabel = null
+        playerOverlayBorder = null
     }
 
     private fun startForegroundCompat() {
@@ -192,7 +240,7 @@ class ObstacleTapperService : AccessibilityService() {
 
         val notif = notifBuilder
             .setContentTitle("Obstacle Tapper aktivdir")
-            .setContentText("PACCO RUN ekranı izlənilir")
+            .setContentText("PACCO RUN 2-kvadratlı rejim")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 
@@ -214,8 +262,6 @@ class ObstacleTapperService : AccessibilityService() {
         cleanupCapture()
         tapCount = 0
         lastNightState = false
-        obstacleWasPresent = false
-        clearFrames = 0
         runStartTime = System.currentTimeMillis()
         lastX1Ratio = 0.40f
         lastX2Ratio = 0.51f
@@ -232,6 +278,10 @@ class ObstacleTapperService : AccessibilityService() {
 
             val boxY1Ratio = 0.658f
             val boxY2Ratio = 0.688f
+            val pX1Ratio = 0.19f
+            val pX2Ratio = 0.28f
+            val pY1Ratio = 0.625f
+            val pY2Ratio = 0.675f
             val pad = 4
 
             val scanYStart = (captureHeight * boxY1Ratio).toInt() + pad
@@ -240,14 +290,24 @@ class ObstacleTapperService : AccessibilityService() {
             val tallY2 = (captureHeight * 0.645f).toInt()
             val lampY1 = (captureHeight * 0.56f).toInt()
             val lampY2 = (captureHeight * 0.62f).toInt()
+
+            val pScanX1 = (captureWidth * pX1Ratio).toInt() + pad
+            val pScanX2 = (captureWidth * pX2Ratio).toInt() - pad
+            val pScanY1 = (captureHeight * pY1Ratio).toInt() + pad
+            val pScanY2 = (captureHeight * pY2Ratio).toInt() - pad
+
             val skySampleX = (captureWidth * 0.50f).toInt()
             val skySampleY = (captureHeight * 0.25f).toInt()
 
-            showDebugOverlay(
+            showDebugOverlays(
                 (screenWidth * 0.40f).toInt(),
                 (screenHeight * boxY1Ratio).toInt(),
                 (screenWidth * 0.51f).toInt(),
-                (screenHeight * boxY2Ratio).toInt()
+                (screenHeight * boxY2Ratio).toInt(),
+                (screenWidth * pX1Ratio).toInt(),
+                (screenHeight * pY1Ratio).toInt(),
+                (screenWidth * pX2Ratio).toInt(),
+                (screenHeight * pY2Ratio).toInt()
             )
 
             imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
@@ -264,7 +324,7 @@ class ObstacleTapperService : AccessibilityService() {
 
             val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
 
-            Toast.makeText(this, "İzləmə başladı! Təkmilləşdirilmiş rejim", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "2-kvadratlı rejim başladı!", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -274,18 +334,8 @@ class ObstacleTapperService : AccessibilityService() {
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
                     val limit = buffer.limit()
-
-                    val skyOffset = skySampleY * rowStride + skySampleX * pixelStride
-                    var isNightMode = false
-                    if (skyOffset >= 0 && skyOffset + 2 < limit) {
-                        val sr = buffer.get(skyOffset).toInt() and 0xFF
-                        val sg = buffer.get(skyOffset + 1).toInt() and 0xFF
-                        val sb = buffer.get(skyOffset + 2).toInt() and 0xFF
-                        Color.RGBToHSV(sr, sg, sb, hsv)
-                        isNightMode = hsv[2] < 0.42f
-                    }
-
                     val nowFrame = System.currentTimeMillis()
+
                     // Ağ "Bağlama yerə düşdü" pəncərəsi görünəndə sürəti yeni oyun üçün sıfırla
                     val centerOffset = (captureHeight / 2) * rowStride + (captureWidth / 2) * pixelStride
                     if (centerOffset >= 0 && centerOffset + 2 < limit) {
@@ -297,7 +347,35 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
-                    // Oyun davam etdikcə (hər 10 saniyədə +0.02f, max +0.18f) kvadrat avtomatik sağa sürüşür
+                    // Kvadrat 1: Personajın narıncı köynəyi kvadratdadırsa -> yerdədir!
+                    var playerOrangePixels = 0
+                    for (y in pScanY1..pScanY2 step 2) {
+                        for (x in pScanX1..pScanX2 step 2) {
+                            val offset = y * rowStride + x * pixelStride
+                            if (offset < 0 || offset + 2 >= limit) continue
+                            val r = buffer.get(offset).toInt() and 0xFF
+                            val g = buffer.get(offset + 1).toInt() and 0xFF
+                            val b = buffer.get(offset + 2).toInt() and 0xFF
+                            Color.RGBToHSV(r, g, b, hsv)
+                            if (hsv[0] in 8f..32f && hsv[1] >= 0.60f && hsv[2] >= 0.55f) {
+                                playerOrangePixels++
+                            }
+                        }
+                    }
+                    val isGrounded = playerOrangePixels >= 6
+
+                    // Səma parlaqlığına görə Gecə (2x sürət) rejimini avtomatik müəyyən et
+                    val skyOffset = skySampleY * rowStride + skySampleX * pixelStride
+                    var isNightMode = false
+                    if (skyOffset >= 0 && skyOffset + 2 < limit) {
+                        val sr = buffer.get(skyOffset).toInt() and 0xFF
+                        val sg = buffer.get(skyOffset + 1).toInt() and 0xFF
+                        val sb = buffer.get(skyOffset + 2).toInt() and 0xFF
+                        Color.RGBToHSV(sr, sg, sb, hsv)
+                        isNightMode = hsv[2] < 0.42f
+                    }
+
+                    // Oyun davam etdikcə (hər 10 saniyədə +0.02f, max +0.18f) ön kvadrat sağa sürüşür
                     val elapsedSec = ((nowFrame - runStartTime) / 1000L).coerceAtLeast(0L)
                     val timeBoost = ((elapsedSec / 10L) * 0.02f).coerceAtMost(0.18f)
                     val baseX1 = if (isNightMode) 0.49f else 0.40f
@@ -307,17 +385,15 @@ class ObstacleTapperService : AccessibilityService() {
                     val scanXStart = (captureWidth * x1Ratio).toInt() + pad
                     val scanXEnd = (captureWidth * x2Ratio).toInt() - pad
 
+                    // Kvadrat 2: Ön maneə detektoru
                     var obstaclePixels = 0
-
                     for (y in scanYStart..scanYEnd step 2) {
                         for (x in scanXStart..scanXEnd step 2) {
                             val offset = y * rowStride + x * pixelStride
                             if (offset < 0 || offset + 2 >= limit) continue
-
                             val r = buffer.get(offset).toInt() and 0xFF
                             val g = buffer.get(offset + 1).toInt() and 0xFF
                             val b = buffer.get(offset + 2).toInt() and 0xFF
-
                             Color.RGBToHSV(r, g, b, hsv)
                             val hue = hsv[0]
                             val sat = hsv[1]
@@ -328,13 +404,13 @@ class ObstacleTapperService : AccessibilityService() {
                             val isDarkBg = (valBright < 0.38f)
 
                             if (isLightNeutral || isBgBeige || isDarkBg) continue
-
                             if (sat >= 0.45f && valBright >= 0.38f) {
                                 obstaclePixels++
                             }
                         }
                     }
 
+                    // Uzun maneə (yerdəki kvadratla birlikdə yuxarı zolaq da doludursa)
                     var tallPixels = 0
                     for (y in tallY1..tallY2 step 2) {
                         for (x in scanXStart..scanXEnd step 2) {
@@ -350,6 +426,7 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
+                    // Ağ dirəyin parlaq firuzəyi başlığı
                     var lampPixels = 0
                     for (y in lampY1..lampY2 step 2) {
                         for (x in scanXStart..scanXEnd step 2) {
@@ -365,37 +442,28 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
-                    val now = System.currentTimeMillis()
                     val minCooldown = ((if (isNightMode) 85L else 120L) - (elapsedSec / 10L) * 5L).coerceAtLeast(60L)
                     val hasGroundObstacle = obstaclePixels >= minObstaclePixels
-                    // Uzun maneə yalnız yerdəki kvadratda da maneə olduqda sayılır (arxa plan binaları səhv tullanma yaratmır)
                     val isTallObstacle = (hasGroundObstacle && tallPixels >= 6) || (lampPixels >= 5)
                     val hasObstacle = hasGroundObstacle || (lampPixels >= 5)
 
-                    if (hasObstacle) {
-                        clearFrames = 0
-                        if (!obstacleWasPresent && (now - lastTapTime) > minCooldown) {
-                            obstacleWasPresent = true
-                            lastTapTime = now
-                            tapCount++
-                            performTap(screenWidth * 0.5f, screenHeight * 0.45f)
-                            if (isTallObstacle) {
-                                handler.postDelayed({
-                                    tapCount++
-                                    performTap(screenWidth * 0.5f, screenHeight * 0.45f)
-                                }, 90L)
-                            }
-                        }
-                    } else {
-                        clearFrames++
-                        if (clearFrames >= 2) {
-                            obstacleWasPresent = false
+                    // QARŞILIQLI MƏNTİQ: Yalnız personaj YERDƏ olanda tullan!
+                    // Havadadırsa gözləyir — yerə dəyən ilk millisaniyədə dərhal sıçrayır!
+                    if (isGrounded && hasObstacle && (nowFrame - lastTapTime) > minCooldown) {
+                        lastTapTime = nowFrame
+                        tapCount++
+                        performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                        if (isTallObstacle) {
+                            handler.postDelayed({
+                                tapCount++
+                                performTap(screenWidth * 0.5f, screenHeight * 0.45f)
+                            }, 90L)
                         }
                     }
 
                     val posChanged = (kotlin.math.abs(x1Ratio - lastX1Ratio) >= 0.01f) || (kotlin.math.abs(x2Ratio - lastX2Ratio) >= 0.01f)
-                    if (posChanged || isNightMode != lastNightState || now - lastUiUpdate > 100) {
-                        lastUiUpdate = now
+                    if (posChanged || isNightMode != lastNightState || nowFrame - lastUiUpdate > 100) {
+                        lastUiUpdate = nowFrame
                         lastNightState = isNightMode
                         if (posChanged) {
                             lastX1Ratio = x1Ratio
@@ -406,6 +474,7 @@ class ObstacleTapperService : AccessibilityService() {
                         val nightCopy = isNightMode
                         val x1Copy = x1Ratio
                         val x2Copy = x2Ratio
+                        val groundedCopy = isGrounded
                         val speedStr = String.format("%.1fx", (if (nightCopy) 2.0f else 1.0f) + timeBoost * 5f)
                         handler.post {
                             if (posChanged) {
@@ -416,6 +485,9 @@ class ObstacleTapperService : AccessibilityService() {
                             }
                             overlayLabel?.text = "$speedStr | px:$pxCopy | $tapCopy"
                             overlayBoxBorder?.setStroke(3, if (hasObstacle) Color.RED else Color.GREEN)
+
+                            playerOverlayLabel?.text = if (groundedCopy) "Y" else "H"
+                            playerOverlayBorder?.setStroke(3, if (groundedCopy) Color.CYAN else Color.YELLOW)
                         }
                     }
                 } finally {
@@ -435,7 +507,7 @@ class ObstacleTapperService : AccessibilityService() {
     }
 
     private fun cleanupCapture() {
-        removeDebugOverlay()
+        removeDebugOverlays()
         try {
             mediaProjection?.unregisterCallback(projectionCallback)
         } catch (_: Exception) {}
