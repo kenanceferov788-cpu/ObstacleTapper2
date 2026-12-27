@@ -258,7 +258,7 @@ class ObstacleTapperService : AccessibilityService() {
 
             val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
 
-            Toast.makeText(this, "İzləmə başladı! Ağıllı tullanma aktivdir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "İzləmə başladı! Təkmilləşdirilmiş rejim", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -344,8 +344,10 @@ class ObstacleTapperService : AccessibilityService() {
 
                     val now = System.currentTimeMillis()
                     val minCooldown = if (isNightMode) 80L else 120L
-                    val isTallObstacle = (tallPixels >= 4) || (lampPixels >= 4)
-                    val hasObstacle = (obstaclePixels >= minObstaclePixels) || isTallObstacle
+                    val hasGroundObstacle = obstaclePixels >= minObstaclePixels
+                    // Uzun maneə yalnız yerdəki kvadratda da maneə olduqda sayılır (arxa plan binaları səhv tullanma yaratmır)
+                    val isTallObstacle = (hasGroundObstacle && tallPixels >= 6) || (lampPixels >= 5)
+                    val hasObstacle = hasGroundObstacle || (lampPixels >= 5)
 
                     if (hasObstacle) {
                         clearFrames = 0
