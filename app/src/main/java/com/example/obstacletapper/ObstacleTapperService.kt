@@ -204,7 +204,7 @@ class ObstacleTapperService : AccessibilityService() {
         @Suppress("UNUSED_PARAMETER") roiXRatio: Float,
         @Suppress("UNUSED_PARAMETER") roiYRatio: Float,
         diffThreshold: Int,
-        cooldownMs: Long
+        @Suppress("UNUSED_PARAMETER") cooldownMs: Long
     ) {
         cleanupCapture()
         tapCount = 0
@@ -252,7 +252,7 @@ class ObstacleTapperService : AccessibilityService() {
 
             val minObstaclePixels = (4 + (diffThreshold.coerceIn(10, 150) / 18)).coerceIn(4, 12)
 
-            Toast.makeText(this, "İzləmə başladı! 1x/2x rejimi aktivdir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "İzləmə başladı! Rapid re-tap aktivdir", Toast.LENGTH_SHORT).show()
 
             imageReader?.setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -296,14 +296,12 @@ class ObstacleTapperService : AccessibilityService() {
                             val sat = hsv[1]
                             val valBright = hsv[2]
 
-                            // Açıq/ağ/bej gündüz fonu və tünd gecə fonunu istisna et
                             val isLightNeutral = (sat < 0.35f && valBright > 0.45f)
                             val isBgBeige = (hue in 16f..48f && sat < 0.62f && valBright > 0.60f)
                             val isDarkBg = (valBright < 0.38f)
 
                             if (isLightNeutral || isBgBeige || isDarkBg) continue
 
-                            // İstənilən parlaq/canlı maneə rəngi (qırmızı, bənövşəyi, mavi, yaşıl, sarı, firuzəyi, çəhrayı)
                             if (sat >= 0.45f && valBright >= 0.38f) {
                                 obstaclePixels++
                             }
@@ -327,7 +325,8 @@ class ObstacleTapperService : AccessibilityService() {
                     }
 
                     val now = System.currentTimeMillis()
-                    val effectiveCooldown = if (isNightMode) 100L else cooldownMs.coerceAtMost(140L)
+                    // Dalbadal maneələrdə ayaq yerə dəyən an tullanmaq üçün sürətli təkrar toxunma (rapid re-tap)
+                    val effectiveCooldown = if (isNightMode) 60L else 75L
                     val triggered = (obstaclePixels >= minObstaclePixels) || (lampPixels >= 4)
 
                     if (triggered && (now - lastTapTime) > effectiveCooldown) {
@@ -365,7 +364,7 @@ class ObstacleTapperService : AccessibilityService() {
 
     private fun performTap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 25)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 18)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, null, null)
     }
