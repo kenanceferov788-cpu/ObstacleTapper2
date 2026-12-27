@@ -414,10 +414,14 @@ class ObstacleTapperService : AccessibilityService() {
                         }
                     }
 
+                    // Yüksək sürətdə uzun maneələri bir az daha erkən/sağdan gör
+                    val extraRight = if (isNightMode) (captureWidth * 0.08f).toInt() else (captureWidth * 0.03f).toInt()
+                    val tallScanXEnd = (scanXEnd + extraRight).coerceAtMost(captureWidth - pad)
+
                     // Uzun maneə (yerdəki kvadratla birlikdə yuxarı zolaq da doludursa)
                     var tallPixels = 0
                     for (y in tallY1..tallY2 step 2) {
-                        for (x in scanXStart..scanXEnd step 2) {
+                        for (x in scanXStart..tallScanXEnd step 2) {
                             val offset = y * rowStride + x * pixelStride
                             if (offset < 0 || offset + 2 >= limit) continue
                             val r = buffer.get(offset).toInt() and 0xFF
@@ -433,7 +437,7 @@ class ObstacleTapperService : AccessibilityService() {
                     // Ağ dirəyin parlaq firuzəyi başlığı
                     var lampPixels = 0
                     for (y in lampY1..lampY2 step 2) {
-                        for (x in scanXStart..scanXEnd step 2) {
+                        for (x in scanXStart..tallScanXEnd step 2) {
                             val offset = y * rowStride + x * pixelStride
                             if (offset < 0 || offset + 2 >= limit) continue
                             val r = buffer.get(offset).toInt() and 0xFF
@@ -448,7 +452,7 @@ class ObstacleTapperService : AccessibilityService() {
 
                     val minCooldown = ((if (isNightMode) 75L else 120L) - (elapsedSec / 8L) * 5L).coerceAtLeast(45L)
                     val hasGroundObstacle = obstaclePixels >= minObstaclePixels
-                    val isTallObstacle = (hasGroundObstacle && tallPixels >= 6) || (lampPixels >= 5)
+                    val isTallObstacle = (hasGroundObstacle && tallPixels >= if (isNightMode) 4 else 6) || (lampPixels >= 4)
                     val hasObstacle = hasGroundObstacle || (lampPixels >= 5)
 
                     // QARŞILIQLI MƏNTİQ: Yalnız personaj YERDƏ olanda tullan!
@@ -461,7 +465,7 @@ class ObstacleTapperService : AccessibilityService() {
                             handler.postDelayed({
                                 tapCount++
                                 performTap(screenWidth * 0.5f, screenHeight * 0.45f)
-                            }, if (isNightMode) 70L else 90L)
+                            }, if (isNightMode) 45L else 70L)
                         }
                     }
 
@@ -505,7 +509,7 @@ class ObstacleTapperService : AccessibilityService() {
 
     private fun performTap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 18)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 15)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, null, null)
     }
